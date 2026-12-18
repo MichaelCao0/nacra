@@ -102,7 +102,44 @@ def test_reaper_removes_only_labelled_containers():
     reaper = ContainerReaper(["docker"], runner=runner)
     assert reaper.remove_labelled("tr_01ABC") == ["abc123", "def456"]
     assert calls[0] == ["docker", "ps", "-aq", "--filter", "label=nacra.trial=tr_01ABC"]
-    assert calls[1] == ["docker", "rm", "-f", "abc123", "def456"]
+    assert ["docker", "rm", "-f", "abc123", "def456"] in calls
+    assert not any(c[1] == "rmi" for c in calls)  # no compose project: no image is the trial's own
+
+
+def _image_runner(projects: dict[str, str], tags: dict[str, list[str]], calls: list[list[str]]):
+    """A fake runtime: containers c1.. use the images and compose projects given; image inspect
+    answers ``tags``."""
+    import json
+
+    def runner(argv, **kw):
+        calls.append(argv)
+        if argv[1] == "ps":
+            return subprocess.CompletedProcess(argv, 0, stdout="\n".join(projects) + "\n", stderr="")
+        if argv[1] == "inspect":
+            lines = [f"img-{cid} {projects[cid]}" for cid in argv[4:]]
+            return subprocess.CompletedProcess(argv, 0, stdout="\n".join(lines) + "\n", stderr="")
+        if argv[1:3] == ["image", "inspect"]:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(tags[argv[-1]]), stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    return runner
+
+
+def test_reaper_removes_the_images_built_for_the_trials_compose_project():
+    """defer_teardown (Harbor --no-delete) keeps the environment: the reaper removes the image
+    compose built for the trial's project, never a shared base image or one tagged for something else."""
+    calls: list[list[str]] = []
+    projects = {"c1": "task__ab12cd__env", "c2": "task__ab12cd__env", "c3": "other"}
+    tags = {
+        "img-c1": ["task__ab12cd__env-main:latest"],  # built for this project: removed
+        "img-c2": ["python:3.12-slim"],  # a base image a service runs directly: kept
+        "img-c3": ["other-db:latest", "postgres:16"],  # one tag names something else: kept
+    }
+    reaper = ContainerReaper(["docker"], runner=_image_runner(projects, tags, calls))
+    assert reaper.remove_labelled("tr_01ABC") == ["c1", "c2", "c3"]
+    assert [c for c in calls if c[1] == "rmi"] == [["docker", "rmi", "img-c1"]]
+    rm_at = calls.index(["docker", "rm", "-f", "c1", "c2", "c3"])
+    assert calls.index(["docker", "rmi", "img-c1"]) > rm_at  # the containers go first
 
 
 def test_reaper_with_nothing_to_remove_and_bad_ids():
@@ -619,3 +656,55 @@ def test_a_group_member_gets_one_signal_not_two(tmp_path, monkeypatch):
     finally:
         monkeypatch.undo()
         proc.kill()
+
+
+def test_reaper_finds_images_by_compose_project_when_no_container_is_left():
+    """Harbor --no-delete runs compose down but keeps its images: they are found by the project the
+    trial is named after, and only images every tag of which names that project are removed."""
+    import json
+
+    calls: list[list[str]] = []
+    projects = {
+        "sha256:a": "task__ab12cd__env",  # this trial's environment: removed
+        "sha256:b": "task__ab12cd__env",  # tagged as a shared base image too: kept
+        "sha256:c": "task__zz99yy__env",  # another trial's: kept
+        "sha256:d": "someones-stack",  # another user's compose project: kept
+    }
+    tags = {
+        "sha256:a": ["task__ab12cd__env-main:latest"],
+        "sha256:b": ["task__ab12cd__env-db:latest", "postgres:16"],
+        "sha256:c": ["task__zz99yy__env-main:latest"],
+        "sha256:d": ["someones-stack-web:latest"],
+    }
+
+    def runner(argv, **kw):
+        calls.append(argv)
+        if argv[1] == "images":
+            return subprocess.CompletedProcess(argv, 0, stdout="\n".join(projects) + "\n", stderr="")
+        if argv[1:3] == ["image", "inspect"] and "{{json .RepoTags}}" in argv:
+            return subprocess.CompletedProcess(argv, 0, stdout=json.dumps(tags[argv[-1]]), stderr="")
+        if argv[1:3] == ["image", "inspect"]:
+            lines = [f"{i} {projects[i]}" for i in argv[5:]]
+            return subprocess.CompletedProcess(argv, 0, stdout="\n".join(lines) + "\n", stderr="")
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    ContainerReaper(["docker"], runner=runner).remove_project_images(["Task__AB12CD"], "tr_x")
+    assert [c for c in calls if c[1] == "rmi"] == [["docker", "rmi", "sha256:a"]]
+    ContainerReaper(["docker"], runner=runner).remove_project_images(
+        ["../etc", ""], "tr_x"
+    )  # not a project name
+    assert sum(1 for c in calls if c[1] == "images") == 1
+
+
+def test_harbor_trial_names_give_the_compose_project_prefixes(tmp_path):
+    from nacra.adapters.harbor import compose_project_prefixes
+
+    job = tmp_path / "harbor" / "tr_01-a1"
+    (job / "task__AbC123").mkdir(parents=True)
+    (job / "task__AbC123" / "config.json").write_text("{}")
+    (job / "config.json").write_text("{}")  # the job's own config: not a trial
+    (job / "notes").mkdir()  # no config.json: not a trial
+    (tmp_path / "elsewhere").mkdir()
+    (job / "linked").symlink_to(tmp_path / "elsewhere")
+    assert compose_project_prefixes(tmp_path) == ["task__abc123"]
+    assert compose_project_prefixes(tmp_path / "missing") == []

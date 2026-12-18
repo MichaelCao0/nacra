@@ -193,6 +193,16 @@ Empirically validated on a single `nacrad` control-plane process (SQLite WAL, `F
 
 ---
 
+## Roadmap
+
+<p align="center">
+  <img src="docs/assets/roadmap.png" alt="Nacra roadmap: resource-aware scheduling (in progress), sandbox efficiency, snapshot and resume, and the RL data loop." width="100%">
+</p>
+
+Four phases, each item a GitHub issue: see [docs/ROADMAP.md](docs/ROADMAP.md).
+
+---
+
 ## Documentation
 
 - [**Operator Guide**](docs/OPERATOR_GUIDE.md) — Full CLI, configuration, multi-host deployment, TLS/reverse proxy, and troubleshooting reference
@@ -200,6 +210,7 @@ Empirically validated on a single `nacrad` control-plane process (SQLite WAL, `F
 - [**Design Specification**](docs/design.md) — Event log, verdict state machine, CEL policy hooks, and adapter contract
 - [**Interfaces**](docs/INTERFACES.md) — HTTP `/v1`, MCP tool schemas, and JSON-RPC adapter protocol
 - [**Examples**](examples/README.md) — Sample tasks, campaigns, CEL policies, and custom adapter templates
+- [**Roadmap**](docs/ROADMAP.md) — Resource-aware scheduling, sandbox snapshots, and the RL data loop, phase by phase
 
 ---
 
